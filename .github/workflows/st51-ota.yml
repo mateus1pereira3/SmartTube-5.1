@@ -118,9 +118,12 @@ jobs:
           set -e
           APK=$(ls smarttubetv/build/outputs/apk/stbeta/debug/*_armeabi-v7a.apk | head -1)
           cp "$APK" SmartTube_5.1.apk
-          gh release view latest >/dev/null 2>&1 || \
-            gh release create latest --target "$WORK_BRANCH" --title "SmartTube 5.1 (OTA)" --notes "Canal de auto-update do fork 5.1. A APK e substituida a cada build automatico."
-          gh release upload latest SmartTube_5.1.apk --clobber
+          # -R fixa SEMPRE o fork: o remote 'upstream' (yuliskov) tem uma release 'latest'
+          # e sem -R o gh resolvia-a la, dando 403 ao fazer upload no repo errado.
+          REPO="$GITHUB_REPOSITORY"
+          gh release view latest -R "$REPO" >/dev/null 2>&1 || \
+            gh release create latest -R "$REPO" --target "$WORK_BRANCH" --title "SmartTube 5.1 (OTA)" --notes "Canal de auto-update do fork 5.1. A APK e substituida a cada build automatico."
+          gh release upload latest SmartTube_5.1.apk -R "$REPO" --clobber
 
       - name: Atualizar manifesto e publicar
         if: steps.merge.outputs.changed == 'true'
