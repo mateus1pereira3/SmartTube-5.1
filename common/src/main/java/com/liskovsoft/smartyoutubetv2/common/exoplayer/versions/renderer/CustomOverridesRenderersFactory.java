@@ -148,7 +148,7 @@ public class CustomOverridesRenderersFactory extends CustomRenderersFactoryBase 
         if (upmix) {
             // upmix 2.0 -> 5.1 + encode AC-3 (bitstream Dolby Digital por HDMI/ARC)
             DefaultAudioSink inner = new DefaultAudioSink(AudioCapabilities.getCapabilities(context), audioProcessors);
-            audioSink = new Ac3EncoderSink(inner);
+            audioSink = new Ac3EncoderSink(context, inner);
             Log.i("ST51", "sink AC3 5.1 instalado (upmix + encode)");
         } else {
             audioSink = new DefaultAudioSink(AudioCapabilities.getCapabilities(context), audioProcessors);

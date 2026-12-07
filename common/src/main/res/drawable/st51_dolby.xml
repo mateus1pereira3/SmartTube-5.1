@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="60dp"
+    android:viewportWidth="120"
+    android:viewportHeight="60">
+    <!-- Simbolo Dolby "Double-D": dois D espelhados, costas com costas -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M62,7 L72,7 A23,23 0 0 1 72,53 L62,53 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M58,7 L48,7 A23,23 0 0 0 48,53 L58,53 Z" />
+</vector>
