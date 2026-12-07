@@ -67,6 +67,15 @@ public final class Ac3EncoderSink implements AudioSink {
     private boolean badgeShown;
     private volatile boolean tornDown; // callback de offload avisou que a faixa caiu
 
+    // keep-alive de silencio na pausa (evita o recetor ARC soltar ruido ao perder o carrier)
+    private volatile boolean paused;
+    private volatile long silenceFrames; // frames de silencio escritos durante a pausa
+    private long headBase;               // baseline do head apos (re)ancoragem
+    private byte[] silenceAc3;           // um frame AC3 de silencio pre-codificado
+    private Thread keepAlive;
+    private volatile boolean keepAliveOn;
+    private final Object writeLock = new Object();
+
     public Ac3EncoderSink(Context context, AudioSink innerForPcmFallback) {
         this.context = context.getApplicationContext();
         this.sink = innerForPcmFallback;
@@ -130,9 +139,11 @@ public final class Ac3EncoderSink implements AudioSink {
         writtenOutFrames = 0;
         startPtsUs = C.TIME_UNSET;
         pendingAc3 = null;
+        headBase = 0; silenceFrames = 0; paused = false;
     }
 
     private void releaseTrack() {
+        stopKeepAlive();
         if (track != null) {
             try { track.pause(); } catch (Throwable ignore) {}
             try { track.flush(); } catch (Throwable ignore) {}
@@ -158,6 +169,19 @@ public final class Ac3EncoderSink implements AudioSink {
                 rsStep = (double) inRate / OUT_RATE;
                 if (enc != 0) { Ac3Encoder.nativeClose(enc); enc = 0; }
                 enc = Ac3Encoder.nativeInit(6, OUT_RATE, BITRATE);
+                // pre-codifica um frame AC3 de silencio (encoder a parte p/ nao poluir o enc principal)
+                silenceAc3 = null;
+                try {
+                    long se = Ac3Encoder.nativeInit(6, OUT_RATE, BITRATE);
+                    if (se != 0) {
+                        short[] zero = new short[FRAME * 6];
+                        byte[] tmp = new byte[ac3.length];
+                        int n = 0;
+                        for (int i = 0; i < 2; i++) n = Ac3Encoder.nativeEncode(se, zero, tmp);
+                        if (n > 0) { silenceAc3 = new byte[n]; System.arraycopy(tmp, 0, silenceAc3, 0, n); }
+                        Ac3Encoder.nativeClose(se);
+                    }
+                } catch (Throwable ignore) {}
                 releaseTrack();
                 openTrack();
                 active = true;
@@ -177,7 +201,10 @@ public final class Ac3EncoderSink implements AudioSink {
     }
 
     @Override public void play() {
-        if (active) { ensurePlaying(); } else { sink.play(); }
+        if (active) {
+            if (paused) resumeFromPause();
+            ensurePlaying();
+        } else { sink.play(); }
     }
 
     private void ensurePlaying() {
@@ -208,7 +235,8 @@ public final class Ac3EncoderSink implements AudioSink {
         ensurePlaying();
         if (startPtsUs == C.TIME_UNSET && ptsUs != C.TIME_UNSET) startPtsUs = ptsUs;
         int toWrite = buf.remaining();
-        int wrote = track.write(buf, toWrite, AudioTrack.WRITE_NON_BLOCKING);
+        int wrote;
+        synchronized (writeLock) { wrote = track.write(buf, toWrite, AudioTrack.WRITE_NON_BLOCKING); }
         if (wrote < 0) {
             Log.e(TAG, "offload write err=" + wrote);
             fallbackToPcm();
@@ -304,8 +332,14 @@ public final class Ac3EncoderSink implements AudioSink {
     public long getCurrentPositionUs(boolean sourceEnded) {
         if (!active) return sink.getCurrentPositionUs(sourceEnded);
         if (track == null || startPtsUs == C.TIME_UNSET) return CURRENT_POSITION_NOT_SET;
-        long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL; // frames @48000
-        return startPtsUs + head * 1_000_000L / OUT_RATE;
+        return startPtsUs + playedFrames() * 1_000_000L / OUT_RATE;
+    }
+
+    /** Frames reais de conteudo ja tocados (desconta baseline e silencio de pausa). */
+    private long playedFrames() {
+        if (track == null) return 0;
+        long eff = (track.getPlaybackHeadPosition() & 0xFFFFFFFFL) - headBase - silenceFrames;
+        return eff < 0 ? 0 : eff;
     }
 
     @Override
@@ -338,16 +372,14 @@ public final class Ac3EncoderSink implements AudioSink {
         if (!active) return sink.isEnded();
         if (!drained || pendingAc3 != null) return false;
         if (track == null) return true;
-        long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-        return head >= writtenOutFrames;
+        return playedFrames() >= writtenOutFrames;
     }
 
     @Override public boolean hasPendingData() {
         if (!active) return sink.hasPendingData();
         if (pendingAc3 != null || accCount > 0) return true;
         if (track == null) return false;
-        long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-        return head < writtenOutFrames;
+        return playedFrames() < writtenOutFrames;
     }
 
     @Override public PlaybackParameters setPlaybackParameters(PlaybackParameters p) {
@@ -369,14 +401,75 @@ public final class Ac3EncoderSink implements AudioSink {
     }
 
     @Override public void pause() {
-        if (active) { if (track != null && playing) { try { track.pause(); } catch (Throwable ignore) {} playing = false; } }
-        else sink.pause();
+        if (!active) { sink.pause(); return; }
+        if (track == null || paused) return;
+        // Em pausa NAO paramos o carrier: descartamos o AC3 real ainda em buffer e mantemos o
+        // fluxo vivo com silencio AC3 -> o recetor ARC nao perde o sync Dolby e nao solta ruido.
+        synchronized (writeLock) {
+            try { track.pause(); } catch (Throwable ignore) {}
+            try { track.flush(); } catch (Throwable ignore) {}
+        }
+        paused = true;
+        startKeepAlive();
+    }
+
+    private void resumeFromPause() {
+        stopKeepAlive();
+        synchronized (writeLock) {
+            if (track != null) {
+                try { track.pause(); } catch (Throwable ignore) {}
+                try { track.flush(); } catch (Throwable ignore) {}
+            }
+        }
+        // re-ancora o relogio: a proxima frame real fixa startPtsUs e a base do head
+        headBase = (track != null) ? (track.getPlaybackHeadPosition() & 0xFFFFFFFFL) : 0;
+        silenceFrames = 0;
+        startPtsUs = C.TIME_UNSET;
+        writtenOutFrames = 0;
+        pendingAc3 = null;
+        drained = false;
+        paused = false;
+        playing = false; // ensurePlaying() volta a dar play
+    }
+
+    private void startKeepAlive() {
+        if (silenceAc3 == null || track == null || keepAliveOn) return;
+        keepAliveOn = true;
+        Thread th = new Thread(new Runnable() {
+            @Override public void run() {
+                ByteBuffer sb = ByteBuffer.allocateDirect(silenceAc3.length);
+                synchronized (writeLock) { if (track != null) try { track.play(); } catch (Throwable ignore) {} }
+                while (keepAliveOn) {
+                    try {
+                        sb.clear(); sb.put(silenceAc3); sb.flip();
+                        synchronized (writeLock) {
+                            if (!keepAliveOn || track == null) break;
+                            int w = track.write(sb, sb.remaining(), AudioTrack.WRITE_NON_BLOCKING);
+                            if (w > 0) silenceFrames += FRAME;
+                        }
+                        Thread.sleep(16);
+                    } catch (InterruptedException ie) { break; }
+                    catch (Throwable t) { break; }
+                }
+            }
+        }, "st51-keepalive");
+        th.setDaemon(true);
+        keepAlive = th;
+        th.start();
+    }
+
+    private void stopKeepAlive() {
+        keepAliveOn = false;
+        Thread t = keepAlive; keepAlive = null;
+        if (t != null) { t.interrupt(); try { t.join(100); } catch (InterruptedException ie) {} }
     }
 
     @Override public void flush() {
         if (active) {
+            stopKeepAlive();
             accCount = 0; havePrev = false; rsPos = 0; pendingAc3 = null;
             drained = false; writtenOutFrames = 0; startPtsUs = C.TIME_UNSET;
+            silenceFrames = 0; headBase = 0; paused = false;
             if (track != null) {
                 try { track.pause(); } catch (Throwable ignore) {}
                 try { track.flush(); } catch (Throwable ignore) {}
@@ -392,6 +485,7 @@ public final class Ac3EncoderSink implements AudioSink {
         releaseTrack();
         active = false; accCount = 0; havePrev = false; rsPos = 0; pendingAc3 = null;
         drained = false; writtenOutFrames = 0; startPtsUs = C.TIME_UNSET;
+        silenceFrames = 0; headBase = 0; paused = false;
         sink.reset();
     }
 }

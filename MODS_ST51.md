@@ -46,3 +46,39 @@ podem pedir merge manual, e este ficheiro diz exatamente o que reaplicar.
 ## Nota da box (uma vez)
 `settings put global encoded_surround_output 2` ajuda a forçar o surround.
 Reverter o audio da box: ver `reverter-audio.ps1`.
+
+## Pausa sem ruido (keep-alive AC3)
+
+Problema: com o video em pausa saiam "barulhos" (estatica) no home theater. Causa:
+ao pausar, o `track.pause()` cortava o bitstream AC3/IEC61937 a meio e o recetor LG
+(ARC, 2013) perdia o sync Dolby e soltava ruido.
+
+Correcao (em `Ac3EncoderSink`): em vez de parar a faixa na pausa, descartamos o AC3
+real ainda em buffer e mantemos o fluxo vivo com **silencio AC3 pre-codificado**
+(thread `st51-keepalive`) -> o carrier Dolby nunca cai, o recetor fica em silencio
+limpo. No resume paramos o silencio e re-ancoramos o relogio. Os frames de silencio
+sao descontados da posicao (`silenceFrames`/`headBase`) para nao desalinhar o A/V.
+
+## OTA (auto-update a partir do GitHub)
+
+- Repo publico: https://github.com/mateus1pereira3/SmartTube-5.1 (branch `st51-5.1`).
+- O SmartTube ja tem updater (`AppUpdatePresenter` + lib `appupdatechecker2`): le um
+  manifesto JSON de `R.array.update_urls` e instala a APK indicada.
+- `common/src/stbeta/res/values/update_urls.xml` aponta agora para o NOSSO manifesto:
+  `https://raw.githubusercontent.com/mateus1pereira3/SmartTube-5.1/st51-5.1/ota/st51.json`
+- Manifesto `ota/st51.json`: escolhe a entrada com maior `versionCode`; para
+  armeabi-v7a usa `downloadUrlList`. Aponta para a APK na release `latest`.
+- A APK vive na GitHub Release com tag `latest`, nome FIXO `SmartTube_5.1.apk`
+  (URL constante entre versoes): .../releases/download/latest/SmartTube_5.1.apk
+
+### Publicar uma nova versao (OTA)
+1. Subir `versionCode` (e `versionName`) em `smarttubetv/build.gradle`.
+2. Atualizar `ota/st51.json` (nova chave de versao + versionCode + changelog) e `git push`.
+3. Build (ver abaixo). Renomear a APK para `SmartTube_5.1.apk`.
+4. Substituir o asset `SmartTube_5.1.apk` na release `latest` do GitHub.
+   A box deteta no arranque seguinte e pede para instalar.
+
+### IMPORTANTE — chave de assinatura
+A APK de update TEM de ser assinada com a MESMA chave da instalada, senao o Android
+recusa ("signatures do not match"). Estes builds usam a `debug.keystore`
+(`~/.android/debug.keystore`), estavel nesta maquina -> compilar SEMPRE aqui.
