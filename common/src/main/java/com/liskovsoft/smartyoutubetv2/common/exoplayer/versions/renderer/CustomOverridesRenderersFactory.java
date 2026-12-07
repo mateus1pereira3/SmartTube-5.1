@@ -1,6 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.renderer;
 
 import android.content.Context;
+import android.util.Log;
 import android.os.Handler;
 import androidx.annotation.Nullable;
 import com.google.android.exoplayer2.Renderer;
@@ -8,11 +9,14 @@ import com.google.android.exoplayer2.audio.AudioCapabilities;
 import com.google.android.exoplayer2.audio.AudioProcessor;
 import com.google.android.exoplayer2.audio.AudioRendererEventListener;
 import com.google.android.exoplayer2.audio.DefaultAudioSink;
+import com.google.android.exoplayer2.audio.AudioSink;
 import com.google.android.exoplayer2.drm.DrmSessionManager;
 import com.google.android.exoplayer2.drm.FrameworkMediaCrypto;
 import com.google.android.exoplayer2.mediacodec.MediaCodecSelector;
 import com.google.android.exoplayer2.util.AmazonQuirks;
 import com.google.android.exoplayer2.video.VideoRendererEventListener;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.audio.SurroundUpmixAudioProcessor;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.audio.Ac3EncoderSink;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.selector.BlacklistMediaCodecSelector;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
@@ -126,15 +130,33 @@ public class CustomOverridesRenderersFactory extends CustomRenderersFactoryBase 
         super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, drmSessionManager, playClearSamplesWithoutKeys,
                 enableDecoderFallback, audioProcessors, eventHandler, eventListener, out);
 
-        if ((mPlayerData.getAudioDelayMs() == 0 || !mPlayerData.isAudioDelayEnabled()) && !mPlayerTweaksData.isAudioSyncFixEnabled()) {
+        // ST-5.1: upmix estereo -> 5.1 (frente replicada atras)
+        boolean upmix = mPlayerTweaksData.isSurroundUpmixEnabled();
+        Log.i("ST51", "buildAudioRenderers: upmix=" + upmix);
+
+        boolean needCustom = upmix
+                || (mPlayerData.getAudioDelayMs() != 0 && mPlayerData.isAudioDelayEnabled())
+                || mPlayerTweaksData.isAudioSyncFixEnabled();
+
+        if (!needCustom) {
             // Improve performance a bit by eliminating calculations presented in custom renderer.
 
             return;
         }
 
+        AudioSink audioSink;
+        if (upmix) {
+            // upmix 2.0 -> 5.1 + encode AC-3 (bitstream Dolby Digital por HDMI/ARC)
+            DefaultAudioSink inner = new DefaultAudioSink(AudioCapabilities.getCapabilities(context), audioProcessors);
+            audioSink = new Ac3EncoderSink(inner);
+            Log.i("ST51", "sink AC3 5.1 instalado (upmix + encode)");
+        } else {
+            audioSink = new DefaultAudioSink(AudioCapabilities.getCapabilities(context), audioProcessors);
+        }
+
         DelayMediaCodecAudioRenderer audioRenderer =
                 new DelayMediaCodecAudioRenderer(context, mediaCodecSelector, drmSessionManager, playClearSamplesWithoutKeys, enableDecoderFallback,
-                        eventHandler, eventListener, new DefaultAudioSink(AudioCapabilities.getCapabilities(context), audioProcessors));
+                        eventHandler, eventListener, audioSink);
 
         audioRenderer.setAudioDelayMs(mPlayerData.isAudioDelayEnabled() ? mPlayerData.getAudioDelayMs() : 0);
         audioRenderer.enableAudioSyncFix(mPlayerTweaksData.isAudioSyncFixEnabled());

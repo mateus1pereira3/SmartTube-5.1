@@ -161,6 +161,7 @@ android {
     productFlavors {
         stbeta {
             applicationId "org.smarttube.beta"
+            applicationIdSuffix ".st51"
             targetSdkVersion project.properties.compileSdkVersion
         }
         ststable {

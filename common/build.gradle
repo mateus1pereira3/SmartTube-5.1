@@ -11,6 +11,7 @@ android {
 
     compileSdkVersion project.properties.compileSdkVersion
     buildToolsVersion project.properties.buildToolsVersion
+    ndkVersion '25.2.9519653'
     testOptions.unitTests.includeAndroidResources = true
 
     defaultConfig {
@@ -25,6 +26,8 @@ android {
         // More info: http://myhexaville.com/2017/03/10/android-multidex/
         // Additionally, you should extend your application from MultiDexApplication
         multiDexEnabled = true
+
+        ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }
     }
 
     buildTypes {
@@ -48,6 +51,12 @@ android {
         stbeta {}
         ststable {}
         stfdroid {}
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+        }
     }
 }
 

@@ -208,6 +208,17 @@ public class PlayerTweaksData implements ProfileChangeListener {
         return mIsAudioSyncFixEnabled;
     }
 
+    // ST-5.1: upmix estereo -> 5.1 (chave propria, por omissao ligado)
+    private static final String SURROUND_UPMIX_KEY = "st51_surround_upmix";
+
+    public boolean isSurroundUpmixEnabled() {
+        return mPrefs.getBoolean(SURROUND_UPMIX_KEY, true);
+    }
+
+    public void setSurroundUpmixEnabled(boolean enable) {
+        mPrefs.putBoolean(SURROUND_UPMIX_KEY, enable);
+    }
+
     public void setAudioSyncFixEnabled(boolean enable) {
         mIsAudioSyncFixEnabled = enable;
         persistData();
