@@ -1,0 +1,154 @@
+name: ST51 auto OTA
+
+# Sincroniza o fork com o SmartTube oficial, recompila com o codigo 5.1 dentro,
+# e publica a APK no canal OTA (release 'latest' + manifesto ota/st51.json).
+# Corre na cloud (GitHub Actions). Falha segura: em conflito ou erro de build, para e avisa.
+
+on:
+  schedule:
+    - cron: '0 5 * * *'   # diario, 05:00 UTC
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Forcar build mesmo sem novidades do upstream"
+        type: boolean
+        default: false
+
+concurrency:
+  group: st51-ota
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  ota:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: https://github.com/yuliskov/SmartTube.git
+      UPSTREAM_BRANCH: master
+      WORK_BRANCH: st51-5.1
+    steps:
+      - name: Checkout (historico completo + submodulos)
+        uses: actions/checkout@v4
+        with:
+          ref: st51-5.1
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Identidade git
+        run: |
+          git config user.name "ST51 OTA bot"
+          git config user.email "st51-ota@users.noreply.github.com"
+
+      - name: Merge do upstream oficial
+        id: merge
+        run: |
+          set -e
+          git remote add upstream "$UPSTREAM" 2>/dev/null || git remote set-url upstream "$UPSTREAM"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+          BEFORE=$(git rev-parse HEAD)
+          if git merge --no-edit "upstream/$UPSTREAM_BRANCH"; then
+            AFTER=$(git rev-parse HEAD)
+            if [ "$BEFORE" != "$AFTER" ]; then
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+              echo "Merge do upstream aplicado."
+            elif [ "${{ github.event.inputs.force }}" = "true" ]; then
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+              echo "Sem novidades, mas build forcado."
+            else
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              echo "Sem novidades do upstream. Nada a fazer."
+            fi
+          else
+            git merge --abort || true
+            echo "::error::Conflito ao fazer merge do upstream. Precisa de resolucao manual (provavelmente o hook do renderer)."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        if: steps.merge.outputs.changed == 'true'
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Instalar NDK e CMake
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          set -e
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;25.2.9519653" "ndk;21.0.6113669" "cmake;3.22.1" >/dev/null
+
+      - name: Restaurar a mesma chave da box (debug.keystore)
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          mkdir -p "$HOME/.android"
+          echo "${{ secrets.ST51_DEBUG_KEYSTORE_B64 }}" | base64 --decode > "$HOME/.android/debug.keystore"
+          test -s "$HOME/.android/debug.keystore" || { echo "::error::Secret ST51_DEBUG_KEYSTORE_B64 em falta ou vazio."; exit 1; }
+
+      - name: Calcular versao OTA
+        if: steps.merge.outputs.changed == 'true'
+        id: ver
+        run: |
+          set -e
+          LAST=$(python3 -c "import json;d=json.load(open('ota/st51.json'));print(max(int(v['versionCode']) for k,v in d.items() if k!='package'))")
+          NEWCODE=$((LAST+1))
+          UPNAME=$(grep -m1 'versionName' smarttubetv/build.gradle | awk -F'"' '{print $2}')
+          NEWNAME="${UPNAME}-st51.${NEWCODE}"
+          echo "code=$NEWCODE" >> "$GITHUB_OUTPUT"
+          echo "name=$NEWNAME" >> "$GITHUB_OUTPUT"
+          # override efemero (NAO commitado): mantem o build.gradle alinhado com o upstream
+          sed -i "s/versionCode [0-9]\+/versionCode ${NEWCODE}/" smarttubetv/build.gradle
+          sed -i "0,/versionName \"[^\"]*\"/s//versionName \"${NEWNAME}\"/" smarttubetv/build.gradle
+          echo "Nova versao OTA: ${NEWNAME} (versionCode ${NEWCODE})"
+
+      - name: Build (debug, chave da box)
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :smarttubetv:assembleStbetaDebug
+
+      - name: Publicar APK na release 'latest'
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          set -e
+          APK=$(ls smarttubetv/build/outputs/apk/stbeta/debug/*_armeabi-v7a.apk | head -1)
+          cp "$APK" SmartTube_5.1.apk
+          gh release view latest >/dev/null 2>&1 || \
+            gh release create latest --target "$WORK_BRANCH" --title "SmartTube 5.1 (OTA)" --notes "Canal de auto-update do fork 5.1. A APK e substituida a cada build automatico."
+          gh release upload latest SmartTube_5.1.apk --clobber
+
+      - name: Atualizar manifesto e publicar
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          set -e
+          # descartar o override de versao (manter build.gradle = upstream)
+          git checkout -- smarttubetv/build.gradle
+          python3 - "${{ steps.ver.outputs.code }}" "${{ steps.ver.outputs.name }}" <<'PY'
+          import json, sys
+          code = int(sys.argv[1]); name = sys.argv[2]
+          m = {
+            "package": {
+              "downloadUrlList": [
+                "https://github.com/mateus1pereira3/SmartTube-5.1/releases/download/latest/SmartTube_5.1.apk"
+              ]
+            },
+            name: {
+              "versionCode": code,
+              "changelog": [
+                "Sincronizado com o SmartTube oficial",
+                "Som 5.1 AC3 por HDMI ARC + pausa sem ruido (mod ST51)"
+              ]
+            }
+          }
+          with open("ota/st51.json","w",encoding="utf-8") as f:
+              json.dump(m, f, indent=4, ensure_ascii=False)
+              f.write("\n")
+          PY
+          git add ota/st51.json
+          git commit -m "OTA auto: ${{ steps.ver.outputs.name }} (merge upstream + 5.1)" || echo "nada para commitar no manifesto"
+          git push origin HEAD:"$WORK_BRANCH"
