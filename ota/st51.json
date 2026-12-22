@@ -4,8 +4,8 @@
             "https://github.com/mateus1pereira3/SmartTube-5.1/releases/download/latest/SmartTube_5.1.apk"
         ]
     },
-    "33.01-st51.2490": {
-        "versionCode": 2490,
+    "33.02-st51.2491": {
+        "versionCode": 2491,
         "changelog": [
             "Sincronizado com o SmartTube oficial",
             "Som 5.1 AC3 por HDMI ARC + pausa sem ruido (mod ST51)"
